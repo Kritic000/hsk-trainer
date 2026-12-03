@@ -360,5 +360,24 @@ body[data-s="today"] .bnav svg{width:19px;height:19px}
 .lpick .ls .personal-lesson-title { color: var(--muted); font-size: .79rem; white-space: normal; }
 #today .pr-lesson .pr-length { color: var(--pr-hero-ink); }
 
-#bnav > div { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+#bnav > div { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 #bnav button[hidden] { display: none; }
+
+/* The daily session has one primary action at a time. */
+#today .pr-lesson { display: flex; gap: 12px; }
+#today:has(.pr-session) .pr-toolbar, body[data-s="today"]:has(.pr-session) .bnav { display: none; }
+#today .pr-lesson h1 { margin: 0; color: var(--ink); line-height: 1.15; }
+#today .pr-lesson p:not(.pr-kicker) { margin: 0 0 8px; color: var(--muted); }
+#today .pr-session .pr-prompt { font-size: clamp(1.45rem, 5vw, 2.4rem); line-height: 1.22; margin: 8px 0 18px; }
+#today .pr-session .pr-actions { margin-top: 16px; }
+#today .pr-session .pr-actions .pr-primary { flex: 1 1 175px; min-height: 48px; }
+#today .pr-session #pr-details { font-size: .85rem; margin-top: 8px; }
+#today #pr-feedback { margin: 10px 0 0; font-size: .95rem; }
+#today .pr-message:empty { display: none; }
+#today #pr-fallback { margin-top: 14px; }
+#today #pr-fallback summary, .lesson-section > summary { cursor: pointer; }
+#today [hidden], #bnav [hidden], #speech [hidden] { display: none; }
+.lesson-section { margin-block: 12px; }
+.lesson-section > summary { font-weight: 650; }
+.lesson-section :is(.spane, .tabs) { margin-top: 12px; }
+.lesson-settings { display: inline-grid; place-items: center; }

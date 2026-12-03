@@ -1,468 +1,337 @@
-/* Guided practice uses the same lesson, speech, writing and repetition stores as the other tabs. */
+/* Speaking practice reuses the lesson phrases, recording engine and repetition schedule. */
 const guidedPractice = (() => {
-  const kinds = [
-    { id: "listen", name: "Слушай", desc: "Пойми фразу на слух", icon: "sound" },
-    { id: "speak", name: "Говори", desc: "Вспомни фразу по смыслу", icon: "mic" },
-    { id: "write", name: "Пиши", desc: "Восстанови знак по памяти", icon: "pen" },
-  ];
-  let catalog, renderId = 0, session = null, writer = null, recording = null, takeUrl = "";
-  let checkAttempt = null, browserRecognition = null, writingResize = null;
-
+  const size = 7;
+  let catalog, renderId = 0, session = null, recording = null, recognition = null, attempt = null;
   const box = () => $("practice-content");
-  const icon = name => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
-  const route = () => location.hash.match(/^#practice\/([a-z-]+)\/(\d+)\/(\d+)$/);
-  const hasLink = () => location.hash.startsWith("#practice/");
-  const linkFor = (course, number) => `#practice/${course.id}/${course.level}/${number}`;
   const button = (id, label, type = "plain") =>
     `<button type="button" id="${id}" class="pr-btn pr-${type}">${label}</button>`;
   const focus = id => $(id)?.focus({ preventScroll: true });
-  const top = () => window.scrollTo({ top: 0 });
+  const route = () => location.hash.match(/^#practice\/([a-z-]+)\/(\d+)\/(\d+)$/);
+  const hasLink = () => location.hash.startsWith("#practice/");
 
-  function stopAudio(){
-    cancelSay();
-    checkAttempt?.abort();
-    checkAttempt = null;
-    if (browserRecognition) { try { browserRecognition.abort(); } catch (error) {} }
-    browserRecognition = null;
+  function stop(){
+    attempt?.abort();
+    attempt = null;
     recording?.stop(false);
     recording = null;
-    if (takeUrl) URL.revokeObjectURL(takeUrl);
-    takeUrl = "";
+    if (recognition) {
+      try { recognition.abort(); } catch {}
+      recognition = null;
+    }
   }
-  function clearCard(){
-    writingResize?.disconnect();
-    writingResize = null;
-    stopAudio();
-    if (writer) writer.cancelQuiz();
-    writer = null;
-  }
+
   function leave(){
     renderId++;
-    if (session) clearCard();
+    stop();
     session = null;
     if (hasLink()) history.replaceState(null, "", location.pathname + location.search);
   }
-  function sound(text){
-    sayThen(text, () => {});
-  }
-  function loadCatalog(){
-    if (!catalog) catalog = loadJSON("data/practice.json").catch(error => {
-      catalog = null;
-      throw error;
-    });
-    return catalog;
-  }
+
   const lessonTopics = [
     "Приветствие", "Благодарность и прощание", "Знакомство",
     "Учитель китайского", "Семья и возраст", "Я говорю по-китайски",
     "Какое сегодня число?", "Я хочу чаю", "Где работает твой сын?",
-    "Можно здесь сесть?", "Который час?", "Погода на завтра",
+    "Можно здесь сесть?", "Который час?", "Погода",
     "Готовим китайскую еду", "Покупка одежды", "Поездка на самолёте",
   ];
-  function byNumber(course, number){
-    const prepared = course.lessons.find(lesson => lesson.number === number);
-    if (prepared) return prepared;
-    if (course.level !== 1 || !lessonTopics[number - 1]) return null;
-    return { number, title: lessonTopics[number - 1], han: lessonTitle(0, number - 1).han };
+
+  function lessonFor(courses, loc){
+    const course = courses.find(c => c.level === META.levels[loc.lv]?.id);
+    const number = +lessonNo({ l: loc.lv, g: loc.g });
+    const topic = lessonTopics[number - 1];
+    if (!course || course.level !== 1 || !topic) return null;
+    const prepared = course.lessons.find(l => l.number === number);
+    return { course, lesson: { number, title: topic, prepared }, loc };
   }
+
   function resolve(courses){
+    if (!hasLink()) return lessonFor(courses, myLesson());
     const r = route();
-    if (r) {
-      const course = courses.find(c => c.id === r[1] && c.level === +r[2]);
-      const lesson = course && byNumber(course, +r[3]);
-      return lesson && { course, lesson, linked: true, loc: { lv: META.levels.findIndex(level => level.id === course.level), g: lesson.number - 1 } };
-    }
-    if (hasLink()) return null;
-    const loc = myLesson();
-    const course = courses.find(c => c.level === META.levels[loc.lv].id);
-    const lesson = course && byNumber(course, +lessonNo({ l: loc.lv, g: loc.g }));
-    return lesson && { course, lesson, loc };
+    const course = r && courses.find(c => c.id === r[1] && c.level === +r[2]);
+    const g = r ? +r[3] - 1 : -1;
+    const lv = course ? META.levels.findIndex(level => level.id === course.level) : -1;
+    return lv >= 0 && g >= 0 && g < lessonTopics.length ? lessonFor(courses, { lv, g }) : null;
   }
-  function intro(label, title, detail){
-    return `<div class="pr-intro">
-      <p class="pr-kicker">${label}</p><h1 id="pr-title" tabindex="-1">${title}</h1><p class="pr-lead">${detail}</p></div>`;
-  }
-  async function render(){
-    if (session) clearCard();
-    session = null;
-    const id = ++renderId;
-    box().innerHTML = `<p class="pr-loading" role="status">Загружаю урок…</p>`;
-    try {
-      const { courses } = await loadCatalog();
-      if (id !== renderId || section !== "today") return;
-      const current = resolve(courses);
-      if (!current) {
-        const preview = courses[0];
-        box().innerHTML = `${intro("Прописи HSK", "Практика по урокам",
-          "Короткие тренировки доступны для уроков 1–15 уровня HSK 1.")}
-          <div class="pr-panel pr-empty"><a class="pr-btn pr-primary" href="${linkFor(preview, 3)}">Открыть пробный урок ${icon("next")}</a>
-          ${button("pr-lessons", "Открыть знаки моего урока")}${button("pr-personal", "Мои фразы")}</div>`;
-        $("pr-lessons").onclick = () => document.querySelector('#bnav [data-s="hanzi"]').click();
-        $("pr-personal").onclick = () => personalPhrases.open(myLesson());
-        return;
-      }
-      loadVoiceIndex(current.course.level).catch(() => {});
-      if (id !== renderId || section !== "today") return;
-      renderHome(current);
-    } catch (error) {
-      if (id !== renderId || section !== "today") return;
-      box().innerHTML = `${intro("Прописи HSK", "Урок не загрузился", "Проверь подключение и попробуй ещё раз.")}
-        ${button("pr-retry", "Повторить загрузку", "primary")}`;
-      $("pr-retry").onclick = render;
-    }
-  }
-  function renderHome(current){
-    const { course, lesson, linked, loc } = current;
-    const paused = store.get("-practice-resume", null);
-    const resumable = paused && paused.levelIndex === loc.lv && paused.current?.lesson.number === lesson.number && Array.isArray(paused.quiz)
-      && paused.index >= 0 && paused.index < paused.quiz.length && !paused.personal;
-    box().innerHTML = `<div class="pr-heading"><div><h1 id="pr-title" tabindex="-1">Сегодня</h1></div>
-      <details class="pr-lesson-menu"><summary>Урок</summary><div class="pr-home-actions">
-      ${button("pr-hard", "Повторить трудное")}${button("pr-review", "Расписание повтора")}${button("pr-share", "Скопировать ссылку")}
-      ${linked ? button("pr-my", "К моему уроку") : ""}</div></details></div>
-      <article class="pr-lesson">
-        <p class="pr-kicker">HSK ${course.level} · Урок ${lesson.number}</p>
-        <h2>${esc(lesson.title)}</h2>
-        <div class="pr-phrase"><p class="pr-lesson-han" lang="zh-CN">${esc(lesson.han)}</p>
-        ${lesson.pinyin ? `<p class="pr-lesson-pinyin">${esc(lesson.pinyin)}</p>` : ""}</div>
-        <div class="pr-lesson-bottom">${button("pr-start", `${resumable ? "Продолжить" : "Начать тренировку"} ${icon("next")}`, "primary")}
-          <span class="pr-length" id="pr-due"></span></div>
-      </article>
-      <div class="personal-actions lesson-phrase-actions">${button("pr-add-phrase", "+ Фраза")}${button("pr-open-phrases", "Мои фразы")}</div>
-      <p class="pr-message" id="pr-home-status" role="status"></p>`;
-    const due = $("pr-due");
-    collectReview(current).then(({ due: rows }) => {
-      if (due.isConnected && rows.length) due.textContent = "К повторению: " + rows.length;
-    }).catch(() => {});
-    $("pr-start").onclick = () => {
-      if (!resumable) { start(current, false); return; }
-      session = { ...paused, current };
-      renderCard();
-    };
-    $("pr-hard").onclick = () => start(current, true);
-    $("pr-review").onclick = () => document.querySelector('#bnav [data-s="review"]').click();
-    $("pr-add-phrase").onclick = () => personalPhrases.open(loc, true);
-    $("pr-open-phrases").onclick = () => personalPhrases.open(loc);
-    $("pr-share").onclick = async () => {
-      const u = new URL(linkFor(course, lesson.number), location.href).href;
-      const status = $("pr-home-status");
-      try { await navigator.clipboard.writeText(u); status.textContent = "Ссылка скопирована."; }
-      catch {
-        const a = document.createElement("a");
-        a.href = u; a.textContent = u;
-        status.replaceChildren(a);
-      }
-    };
-    if (linked) $("pr-my").onclick = () => { leave(); render(); };
-  }
+
   function phraseMap(lesson){
     const entries = [
       ...lesson.d.flatMap(d => d.l.map(x => x.slice(1))),
       ...lesson.f.flatMap(f => [f.q, ...f.a]),
     ];
-    return new Map(entries.filter(Boolean).map(([z, p, r]) => [z, { z, p, r, k: hanOf(z) }]));
-  }
-  async function collectReview(current){
-    const { loc } = current;
-    const own = await personalPhrases.list().catch(() => []);
-    const passed = own.filter(row => row.lv === META.levels[loc.lv].id && row.g <= loc.g);
-    const speech = await loadSpeech(loc.lv).catch(() => null);
-    const builtIn = (speech || []).slice(0, loc.g + 1).flatMap(lesson => [...phraseMap(lesson).values()]);
-    const unique = new Map([...passed, ...builtIn].map(row => [row.k, row]));
-    const all = [...unique.values()];
-    return {
-      speech, own: personalPhrases.forLesson(own, loc),
-      due: all.filter(row => srs[row.k]?.d <= today()).sort((a, b) => srs[a.k].d - srs[b.k].d),
-      hard: all.filter(row => isHard(row.k)),
-    };
-  }
-  function lessonTasks(lesson, phrases){
-    if (lesson.listen) {
-      return [
-        ...lesson.listen.map(z => ({ id: "listen", value: phrases.get(z) })),
-        ...lesson.speak.map(z => ({ id: "speak", value: phrases.get(z) })),
-        ...lesson.write.map(z => ({ id: "write", value: z })),
-      ].filter(task => task.value);
+    const byKey = new Map();
+    for (const [z, p, r] of entries.filter(Boolean)) {
+      const k = hanOf(z);
+      if (k && r && !byKey.has(k)) byKey.set(k, { z, p, r, k });
     }
-    const pick = [...phrases.values()].filter(row => row.r);
-    const unseen = pick.filter(row => !srs[row.k]);
-    const pool = unseen.length >= 5 ? unseen : [...unseen, ...pick.filter(row => srs[row.k])];
-    return pool.slice(0, 5).map((value, i) => ({ id: i < 2 && pick.length >= 3 ? "listen" : "speak", value }));
+    return byKey;
   }
-  function makeSession(current, quiz, translations, options = {}){
-    session = {
-      current, levelIndex: current.loc.lv, quiz, translations, index: 0,
-      counts: { listen: 0, speak: 0, write: 0, redo: 0 }, ...options,
-    };
-    if (!session.personal && !session.hardOnly) store.set("-practice-resume", session);
+
+  function buildQueue(current, speech){
+    const here = phraseMap(speech[current.loc.g]);
+    const preferred = (current.lesson.prepared?.speak || []).map(z => here.get(hanOf(z))).filter(Boolean);
+    const phrases = [...new Map([...preferred, ...here.values()].map(row => [row.k, row])).values()];
+    const old = new Map();
+    for (const lesson of speech.slice(0, current.loc.g)) for (const p of phraseMap(lesson).values()) old.set(p.k, p);
+    const due = [...old.values()].filter(row => !here.has(row.k) && srs[row.k]?.d <= today())
+      .sort((a, b) => srs[a.k].d - srs[b.k].d).slice(0, 3);
+    const rank = row => !srs[row.k] || srs[row.k].d <= today() ? 0 : 1;
+    return [...due, ...phrases.sort((a, b) => rank(a) - rank(b))].slice(0, size);
+  }
+
+  function pausedFor(current){
+    const saved = store.get("-practice-resume", null);
+    if (!saved || saved.personal || saved.current?.course?.level !== current.course.level
+      || saved.current?.lesson?.number !== current.lesson.number || !Array.isArray(saved.quiz)) return null;
+    if (saved.version === 2) return saved.index < saved.quiz.length ? { ...saved, current } : null;
+    // Keep uncompleted phrase cards from older mixed sessions.
+    const quiz = saved.quiz.slice(saved.index).map(task => task.value).filter(row => row?.z && row.r);
+    return quiz.length ? { version: 2, current, quiz, index: 0, results: {}, retry: [], total: quiz.length } : null;
+  }
+
+  async function render(autoStart = false){
+    stop();
+    session = null;
+    const id = ++renderId;
+    box().innerHTML = '<p class="pr-loading" role="status">Загружаю урок…</p>';
+    try {
+      if (!catalog) catalog = loadJSON("data/practice.json").catch(error => { catalog = null; throw error; });
+      const { courses } = await catalog;
+      if (id !== renderId || section !== "today") return;
+      const current = resolve(courses);
+      if (!current) {
+        box().innerHTML = `<h1>Занятие</h1><p>Тренировка фраз доступна для 15 уроков HSK 1.</p>${button("pr-lessons", "Выбрать урок", "primary")}`;
+        $("pr-lessons").onclick = () => document.querySelector('#bnav [data-s="speech"]').click();
+        return;
+      }
+      const paused = pausedFor(current);
+      box().innerHTML = `<article class="pr-lesson">
+        <p class="pr-kicker">HSK ${current.course.level} · Урок ${current.lesson.number}</p>
+        <h1 id="pr-title" tabindex="-1">${esc(current.lesson.title)}</h1>
+        <p>Вспомни фразу и скажи её по-китайски.</p>
+        ${button("pr-start", paused ? "Продолжить" : "Начать", "primary")}
+      </article>
+      <p class="pr-message" id="pr-home-status" role="status"></p>`;
+      const start = () => {
+        if (paused) { session = paused; renderCard(); }
+        else startLesson(current, id);
+      };
+      $("pr-start").onclick = start;
+      if (autoStart) start();
+    } catch {
+      if (id !== renderId || section !== "today") return;
+      box().innerHTML = `<h1>Урок не загрузился</h1>${button("pr-retry", "Попробовать ещё раз", "primary")}`;
+      $("pr-retry").onclick = () => render(autoStart);
+    }
+  }
+
+  async function startLesson(current, id){
+    const start = $("pr-start"), status = $("pr-home-status");
+    if (start.disabled) return;
+    start.disabled = true;
+    status.textContent = "Готовлю фразы…";
+    try {
+      const speech = await loadSpeech(current.loc.lv);
+      if (id !== renderId || section !== "today") return;
+      const quiz = speech?.[current.loc.g] ? buildQueue(current, speech) : [];
+      if (quiz.length) begin(current, quiz);
+      else status.textContent = "В этом уроке пока нет фраз для тренировки.";
+    } catch {
+      status.textContent = "Фразы не загрузились. Попробуй ещё раз.";
+    } finally { start.disabled = false; }
+  }
+
+  function begin(current, quiz, personal = false){
+    session = { version: 2, current, quiz, index: 0, results: {}, retry: [], total: quiz.length, personal };
+    saveSession();
     renderCard();
   }
-  async function start(current, hardOnly){
-    const startButton = $("pr-start"), hardButton = $("pr-hard"), status = $("pr-home-status");
-    if (startButton.disabled) return;
-    const id = renderId;
-    startButton.disabled = hardButton.disabled = true;
-    status.textContent = "Готовлю тренировку…";
-    try {
-      const data = await collectReview(current);
-      if (id !== renderId || section !== "today") return;
-      const { lesson } = current;
-      const source = data.speech?.[lesson.number - 1];
-      const phrases = source ? phraseMap(source) : new Map();
-      const reviews = (hardOnly ? data.hard : [...data.due, ...data.own.filter(p => !srs[p.k])])
-        .slice(0, hardOnly ? 7 : 3).map(value => ({ id: "speak", value }));
-      const scheduled = new Set(reviews.map(task => task.value.k));
-      const practice = hardOnly ? [] : lessonTasks(lesson, phrases).filter(task => !scheduled.has(task.value.k));
-      const quiz = [...reviews, ...practice];
-      if (!quiz.length) {
-        status.textContent = hardOnly ? "Пока нет трудных фраз."
-          : "Фразы урока не загрузились. Попробуй ещё раз или открой свои фразы.";
-        return;
-      }
-      if (!hardOnly) store.set("-practice-resume", null);
-      makeSession(current, quiz, [...phrases.values()].map(row => row.r), { hardOnly });
-    } catch {
-      status.textContent = "Не удалось загрузить задания. Попробуй ещё раз.";
-    } finally {
-      startButton.disabled = hardButton.disabled = false;
-    }
-  }
+
   function openPersonal(rows){
     if (!rows.length) return;
-    if (session) clearCard();
     renderId++;
-    const first = rows[0], lv = META.levels.findIndex(level => level.id === first.lv);
-    makeSession({
-      loc: { lv, g: first.g }, course: { level: first.lv },
-      lesson: { number: lessonNo({ l: lv, g: first.g }) },
-    }, rows.map(value => ({ id: "speak", value })), [], { personal: true });
+    stop();
+    const row = rows[0], lv = META.levels.findIndex(level => level.id === row.lv);
+    begin({ course: { level: row.lv }, lesson: { number: lessonNo({ l: lv, g: row.g }) } }, rows, true);
   }
-  function advance(ok, completed = true){
-    if (!session) return;
-    const { id, value } = session.quiz[session.index];
-    if (ok) session.counts[id]++;
-    else session.counts.redo++;
-    if (id !== "write" && (id === "speak" || !ok)) {
-      const previous = srs[value.k];
-      if (!ok || !previous || previous.d <= today()) srsGrade(value.k, ok, previous);
-      markHard(value.k, ok);
-      renderDue();
-    }
-    if (id === "write") {
-      const writeRedo = store.get("-practice-write", {});
-      if (ok) delete writeRedo[value]; else writeRedo[value] = true;
-      store.set("-practice-write", writeRedo);
-      if (completed && (ok || done[value] !== "clean")) {
-        done[value] = ok ? "clean" : "done";
-        save();
-      }
-      if (ok) goalHit(value);
-    }
-    clearCard();
+
+  function saveSession(){
+    if (!session.personal) store.set("-practice-resume", session.index < session.quiz.length ? session : null);
+  }
+
+  function advance(ok){
+    const { quiz, index, results, retry, total } = session;
+    const phrase = quiz[index];
+    results[phrase.k] = ok;
+    const previous = srs[phrase.k];
+    if (!ok || !previous || previous.d <= today()) srsGrade(phrase.k, ok, previous);
+    markHard(phrase.k, ok);
+    if (!ok && index < total) retry.push(phrase);
+    if (index + 1 === total) quiz.push(...retry);
     session.index++;
-    const finished = session.index === session.quiz.length;
-    if (!session.personal && !session.hardOnly) store.set("-practice-resume", finished ? null : session);
-    if (finished) renderSummary();
+    stop();
+    saveSession();
+    if (session.index === quiz.length) renderSummary();
     else renderCard();
   }
+
   function renderCard(){
-    const { current, quiz, index, hardOnly, personal } = session;
-    const task = quiz[index], kind = kinds.find(k => k.id === task.id);
-    const labels = { listen: "Что ты услышал?", speak: "Скажи по-китайски", write: "Напиши знак по памяти" };
+    const { current, quiz, index, total, personal } = session;
+    const phrase = quiz[index], active = index < total;
+    const title = personal ? "Мои фразы" : "Урок " + current.lesson.number;
     box().innerHTML = `<div class="pr-session">
-      <div class="pr-session-head">${button("pr-exit", `${icon("prev")} Сегодня`)}
-        <span>${personal ? "Мои фразы" : `HSK ${current.course.level} · Урок ${current.lesson.number}`}${hardOnly ? " · Трудное" : ""}</span>
-        <b>${index + 1} / ${quiz.length}</b></div>
-      <progress class="pr-progress" value="${index}" max="${quiz.length}" aria-label="Завершено заданий"></progress>
-      <article class="pr-panel pr-card pr-${task.id}" id="pr-card">
-        <p class="pr-kicker">${kind.name}</p>
-        <h1 id="pr-question" tabindex="-1">${task.id === "speak" && !task.value.r ? "Прочитай фразу вслух" : labels[task.id]}</h1>
-        <div id="pr-exercise"></div>
+      <div class="pr-session-head">${button("pr-exit", "Выйти")}<span>${esc(title)}</span>
+        <b>${active ? (index + 1) + " из " + total : "Ещё раз"}</b></div>
+      <progress class="pr-progress" value="${Math.min(index, total)}" max="${total}" aria-label="Прогресс занятия"></progress>
+      <article class="pr-panel pr-card pr-speak">
+        <p class="pr-kicker">${phrase.r ? "Скажи по-китайски" : "Прочитай вслух"}</p>
+        <h1 class="pr-prompt" id="pr-question" tabindex="-1"${phrase.r ? "" : ' lang="zh-CN"'}>${esc(phrase.r || phrase.z)}</h1>
+        <div class="pr-answer" id="pr-answer" hidden>
+          <p class="pr-answer-han han" lang="zh-CN">${esc(phrase.z)}</p>
+          <p class="pr-pinyin">${esc(phrase.p)}</p>
+          <p id="pr-feedback" role="status"></p>
+          <details id="pr-details" hidden><summary>Что услышал тренажёр</summary><p id="pr-heard" class="han" lang="zh-CN"></p></details>
+        </div>
         <p class="pr-message" id="pr-card-status" role="status"></p>
-      </article></div>`;
-    $("pr-exit").onclick = render;
-    if (task.id === "listen") renderListening(task.value);
-    if (task.id === "speak") renderSpeaking(task.value);
-    if (task.id === "write") renderWriting(task.value, session.levelIndex);
-    top(); focus("pr-question");
-  }
-  function renderListening(phrase){
-    voiceAhead(phrase.z);
-    const wrong = [...new Set(session.translations)].filter(r => r !== phrase.r);
-    const options = [phrase.r, ...wrong.slice(0, 2)];
-    for (let i = options.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [options[i], options[j]] = [options[j], options[i]];
-    }
-    $("pr-exercise").innerHTML = `<p class="pr-instruction">Послушай диктора и выбери перевод.</p>
-      <div class="pr-audio-line">${button("pr-audio", `${icon("sound")} Послушать`, "primary")}
-        ${button("pr-text", "Показать текст")}</div>
-      <div id="pr-listen-reading" hidden>
-        <p class="pr-answer-han han" id="pr-listen-text" lang="zh-CN">${esc(phrase.z)}</p>
-        <p class="pr-pinyin">${esc(phrase.p)}</p>
-      </div>
-      <div class="pr-options">${options.map((t, i) => `<button class="pr-option" type="button" data-answer="${i}"><span>${i + 1}</span>${esc(t)}</button>`).join("")}</div>
-      <div class="pr-actions" id="pr-listen-next" hidden>${button("pr-next", `Дальше ${icon("next")}`, "primary")}</div>`;
-    $("pr-audio").onclick = () => sound(phrase.z);
-    $("pr-text").onclick = () => { $("pr-listen-reading").hidden = false; $("pr-text").disabled = true; };
-    const buttons = [...box().querySelectorAll("[data-answer]")];
-    buttons.forEach(b => b.onclick = () => {
-      const ok = options[+b.dataset.answer] === phrase.r;
-      buttons.forEach(x => {
-        x.disabled = true;
-        if (options[+x.dataset.answer] === phrase.r) x.dataset.result = "correct";
-      });
-      if (!ok) b.dataset.result = "incorrect";
-      $("pr-listen-reading").hidden = false;
-      $("pr-text").disabled = true;
-      $("pr-card-status").textContent = ok ? "Верно." : `Верный перевод: ${phrase.r}`;
-      $("pr-listen-next").hidden = false;
-      $("pr-next").onclick = () => advance(ok);
-      focus("pr-next");
-    });
-  }
-  function renderSpeaking(phrase){
-    voiceAhead(phrase.z);
-    $("pr-exercise").innerHTML = `<p class="pr-prompt">${esc(phrase.r || phrase.z)}</p>
-      <div class="pr-audio-line">
-        ${button("pr-reveal", "Показать ответ", "primary")}
-        ${button("pr-pinyin", `<span class="pr-bulb">${icon("bulb")}</span> Подсказка`)}
-      </div>
-      <div class="pr-hint" id="pr-reading" ${REC_OK ? "hidden" : ""}>${phrase.p.trim().split(/\s+/).length > 1
-        ? `Начало фразы · ${esc(phrase.p.trim().split(/\s+/)[0])}…`
-        : "Вспомни, как звучит это слово."}</div>
-      <details class="pr-settings" id="pr-settings"><summary>Запись и проверка речи</summary>
-      ${REC_OK ? button("pr-record", `${icon("mic")} Записать себя`) : ""}
-      <p class="pr-instruction pr-rec-note" id="pr-rec-note">${REC_OK
-        ? asrState.status === "ready" ? "Запись проверяется на устройстве." : "Проверка на устройстве. При первом запуске загрузится модель около 75 МБ."
-        : "Запись недоступна в этом браузере. Можно открыть ответ и сравнить с диктором."}</p>
-      ${SR ? `<details id="pr-browser-fallback" ${REC_OK ? "" : "open"}><summary>Распознавание через браузер</summary>
-        <p class="pr-instruction">Браузер может отправить звук своему сервису. Оценка тонов доступна при проверке записи на устройстве.</p>
-        ${button("pr-browser", "Начать распознавание")}</details>` : ""}</details>
-      <div class="pr-answer" id="pr-answer" hidden>
-        <p class="pr-answer-han han" lang="zh-CN">${esc(phrase.z)}</p>
-        <p class="pr-pinyin">${esc(phrase.p)}</p>
-        <div id="pr-assessment" class="pr-assessment" tabindex="-1" hidden></div>
-        <div class="pr-audio-line">${button("pr-voice", `${icon("sound")} Диктор`)}${button("pr-take", `${icon("sound")} Моя запись`)}</div>
-        <div class="pr-actions">${button("pr-redo", "Повторить завтра")}${button("pr-ok", "Вспомнил", "primary")}</div>
-      </div>`;
-    $("pr-take").hidden = true;
-    $("pr-exercise").append($("pr-settings"));
-    $("pr-pinyin").setAttribute("aria-controls", "pr-reading");
-    $("pr-pinyin").setAttribute("aria-expanded", "false");
-    $("pr-pinyin").onclick = () => {
-      $("pr-reading").hidden = !$("pr-reading").hidden;
-      $("pr-pinyin").setAttribute("aria-expanded", String(!$("pr-reading").hidden));
-    };
-    const reveal = () => {
-      $("pr-reading").hidden = true;
+        <div class="pr-actions">
+          ${button("pr-say", "Сказать", "primary")}
+          ${button("pr-skip", "Не помню", "link")}
+          ${button("pr-next", "Дальше", "primary").replace('type="button"', 'type="button" hidden')}
+        </div>
+        ${SR ? `<details id="pr-fallback" class="pr-settings" hidden><summary>Использовать распознавание браузера</summary>
+          <p>Браузер может обработать голос через свой сервис. Здесь проверяются только слова.</p>
+          ${button("pr-browser", "Начать распознавание")}</details>` : ""}
+      </article>
+    </div>`;
+    $("pr-exit").onclick = () => render();
+    let grade = false;
+    const say = $("pr-say"), skip = $("pr-skip"), next = $("pr-next"), status = $("pr-card-status");
+    const fallback = $("pr-fallback");
+    const show = (message, ok, heard = "", again = false) => {
+      grade = ok;
       $("pr-answer").hidden = false;
-      $("pr-pinyin").hidden = $("pr-reveal").hidden = true;
+      $("pr-feedback").textContent = message;
+      $("pr-details").hidden = !heard;
+      $("pr-details").open = false;
+      $("pr-heard").textContent = heard;
+      skip.hidden = true;
+      next.hidden = false;
+      say.hidden = !again;
+      say.textContent = "Попробовать ещё раз";
+      say.disabled = false;
+      next.classList.toggle("pr-primary", !again);
+      say.classList.toggle("pr-primary", again);
+      status.textContent = "";
+      focus(again ? "pr-say" : "pr-next");
     };
-    $("pr-reveal").onclick = () => {
-      reveal();
-      focus("pr-voice");
+    const prepare = () => {
+      stop();
+      $("pr-answer").hidden = true;
+      next.hidden = true;
+      skip.hidden = true;
+      return attempt = new AbortController();
     };
-    $("pr-voice").onclick = () => { if (!recording) sound(phrase.z); };
-    $("pr-take").onclick = () => {
-      if (!takeUrl || recording) return;
-      const player = new Audio(takeUrl);
-      cancelSay();
-      const status = $("pr-card-status");
-      player.play().catch(() => { if (status.isConnected) status.textContent = "Запись не воспроизвелась."; });
-      sayCancel = () => player.pause();
+    const recover = (message, browser = false) => {
+      say.disabled = false;
+      say.textContent = "Попробовать ещё раз";
+      skip.hidden = false;
+      status.textContent = message;
+      if (browser && fallback) fallback.hidden = false;
     };
-    $("pr-redo").onclick = () => advance(false);
-    $("pr-ok").onclick = () => advance(true);
-    if (REC_OK) bindRecording(phrase, reveal);
-    if (SR) bindBrowserRecognition(phrase, reveal);
-  }
-  function bindRecording(phrase, reveal){
-    const recordButton = $("pr-record"), take = $("pr-take"), status = $("pr-card-status");
-    recordButton.onclick = async () => {
+    const assess = (heard, clip) => {
+      const result = speechResult(phrase, heard, clip);
+      show(result.message, result.ok, result.heard, !result.ok);
+    };
+    say.onclick = async () => {
       if (recording) { recording.stop(true); return; }
-      if (browserRecognition) return;
-      cancelSay();
-      checkAttempt?.abort();
-      const attempt = checkAttempt = new AbortController();
-      $("pr-assessment").hidden = true;
-      $("pr-answer").classList.remove("pr-has-assessment");
-      if (takeUrl) URL.revokeObjectURL(takeUrl);
-      takeUrl = ""; take.hidden = true;
-      recordButton.textContent = "Стоп";
-      status.textContent = "Открываю микрофон…";
-      const run = recStart({ wait: 12000, max: 12000, pause: 0, onStart: () => { status.textContent = "Запись идёт. Скажи фразу и нажми «Стоп»."; } });
-      recording = run;
-      asrLoad();
-      const result = await run.result;
-      if (recording !== run) return;
-      recording = null;
-      recordButton.textContent = "Записать ещё раз";
-      if (!result.blob) {
-        status.textContent = result.why === "denied" ? "Нет доступа к микрофону. Можно продолжить без записи." : "Запись не сохранилась. Попробуй ещё раз.";
+      if (!REC_OK) {
+        if (fallback) { fallback.hidden = false; fallback.open = true; focus("pr-browser"); }
         return;
       }
-      takeUrl = URL.createObjectURL(result.blob);
-      take.hidden = false;
-      reveal();
-      status.textContent = "Проверяю запись…";
+      const a = prepare();
+      say.textContent = "Готово";
+      status.textContent = "Открываю микрофон…";
       try {
+        const run = recStart({ wait: 12000, max: 15000, onStart: () => { if (!a.signal.aborted) status.textContent = "Слушаю…"; } });
+        recording = run;
+        asrLoad();
+        const result = await run.result;
+        if (a.signal.aborted) return;
+        recording = null;
+        if (!result.blob) {
+          recover(result.why === "denied" ? "Разреши доступ к микрофону или открой ответ." : "Не услышал фразу. Попробуй ещё раз.", true);
+          return;
+        }
+        say.disabled = true;
+        say.textContent = "Проверяю…";
+        status.textContent = "";
         const clip = await recProcess(result.blob);
-        if (attempt.signal.aborted) return;
-        if (clip.silent) { status.textContent = "Голос не услышан. Попробуй ещё раз, ближе к микрофону."; return; }
-        await asrReady(got => { status.textContent = `Загружаю модель: ${Math.min(99, Math.floor(got / ASR_BYTES * 100))}%…`; }, attempt.signal);
-        if (attempt.signal.aborted) return;
-        $("pr-rec-note").textContent = "Запись проверяется на устройстве.";
-        status.textContent = "Распознаю запись…";
+        if (a.signal.aborted) return;
+        if (clip.silent) { recover("Не услышал фразу. Попробуй ещё раз."); return; }
+        await asrReady(got => { if (!a.signal.aborted) status.textContent = `Готовлю проверку речи · ${Math.min(99, Math.floor(100 * got / ASR_BYTES))}%`; }, a.signal);
+        if (a.signal.aborted) return;
+        status.textContent = "";
         const heard = await asrRecognize(clip.pcm, clip.rate, true);
-        await showAssessment(phrase, heard, clip, attempt.signal);
-      } catch (error) {
-        if (attempt.signal.aborted) return;
-        status.textContent = "Проверка на устройстве недоступна. Запись можно послушать или попробовать ещё раз.";
-        if (SR) { $("pr-settings").open = true; $("pr-browser-fallback").open = true; }
+        if (!a.signal.aborted) assess(heard, clip);
+      } catch {
+        if (!a.signal.aborted) { recording = null; recover("Не удалось проверить запись. Можно попробовать ещё раз или открыть ответ.", true); }
       }
     };
-  }
-  function bindBrowserRecognition(phrase, reveal){
-    const btn = $("pr-browser"), status = $("pr-card-status");
-    btn.onclick = () => {
-      if (browserRecognition) { browserRecognition.stop(); return; }
-      if (recording) return;
-      cancelSay();
-      checkAttempt?.abort();
-      if (takeUrl) URL.revokeObjectURL(takeUrl);
-      takeUrl = "";
-      $("pr-take").hidden = true;
-      const attempt = checkAttempt = new AbortController(), rec = recognizer(1);
-      browserRecognition = rec;
-      btn.textContent = "Стоп";
-      $("pr-assessment").hidden = true;
+    if (fallback) $("pr-browser").onclick = () => {
+      if (recording || recognition || say.disabled) return;
+      const a = prepare(), browser = $("pr-browser");
+      say.disabled = browser.disabled = true;
       status.textContent = "Слушаю…";
-      rec.onresult = async e => {
-        if (attempt.signal.aborted) return;
-        reveal();
-        try { await showAssessment(phrase, { text: e.results[0][0].transcript }, null, attempt.signal); }
-        catch (error) { if (!attempt.signal.aborted) status.textContent = "Не удалось разобрать результат распознавания."; }
-      };
-      const finish = () => {
-        if (browserRecognition === rec) browserRecognition = null;
-        btn.textContent = "Начать распознавание";
-        if (!attempt.signal.aborted && status.textContent === "Слушаю…") status.textContent = "Не услышал фразу. Попробуй ещё раз.";
-      };
-      rec.onerror = () => {
-        if (!attempt.signal.aborted) status.textContent = "Браузер не распознал речь. Проверь микрофон и попробуй снова.";
-        finish();
-      };
-      rec.onend = finish;
-      try { rec.start(); } catch (error) { finish(); }
+      try {
+        const rec = recognition = recognizer(1);
+        let received = false;
+        rec.onresult = e => {
+          if (a.signal.aborted) return;
+          received = true;
+          assess({ text: e.results[0][0].transcript }, null);
+        };
+        rec.onerror = () => {
+          if (a.signal.aborted) return;
+          received = true;
+          recover("Браузеру не удалось распознать речь.", true);
+        };
+        rec.onend = () => {
+          if (a.signal.aborted) return;
+          recognition = null;
+          say.disabled = browser.disabled = false;
+          if (!received) recover("Не услышал фразу. Попробуй ещё раз.");
+        };
+        rec.start();
+      } catch {
+        recognition = null;
+        browser.disabled = false;
+        recover("Браузеру не удалось открыть микрофон.", true);
+      }
     };
+    if (!REC_OK && !fallback) {
+      say.hidden = true;
+      skip.textContent = "Показать ответ";
+      skip.classList.replace("pr-link", "pr-primary");
+      status.textContent = "В этом режиме микрофон недоступен.";
+    }
+    skip.onclick = () => { stop(); show("Эта фраза вернётся в повторение.", false, "", REC_OK || !!fallback); };
+    next.onclick = () => advance(grade);
+    window.scrollTo({ top: 0 });
+    focus("pr-question");
   }
-  function wordParts(phrase){
-    const readings = phrase.p.match(/[\p{L}\p{M}]+(?:['’][\p{L}\p{M}]+)*/gu) || [];
-    const words = readings.map(p => ({ p, syllables: syllables(p) }));
-    return words.reduce((n, word) => n + word.syllables.length, 0) === [...phrase.k].length
-      ? words : [{ p: phrase.p, syllables: syllables(phrase.p) }];
+
+  function renderSummary(){
+    const { total, results } = session;
+    const passed = Object.values(results).filter(Boolean).length;
+    box().innerHTML = `<article class="pr-panel pr-session pr-summary">
+      <h1 id="pr-title" tabindex="-1">Занятие завершено</h1>
+      <p>Фраз вспомнил: ${passed} из ${total}.</p>
+      ${passed < total ? "<p>Сложные фразы вернутся в следующих занятиях.</p>" : ""}
+      ${button("pr-summary-done", "Готово", "primary")}
+    </article>`;
+    $("pr-summary-done").onclick = () => render();
+    focus("pr-title");
   }
+
   function toneContours(clip, heard, han){
     const { tokens, timestamps } = heard;
     if (!clip || !tokens?.length || tokens.length !== timestamps?.length) return [];
@@ -486,149 +355,25 @@ const guidedPractice = (() => {
       return "";
     });
   }
-  async function showAssessment(phrase, heard, clip, signal){
-    if (signal.aborted) return;
-    const status = $("pr-card-status"), result = $("pr-assessment");
-    const text = (heard.text || "").replace(/<unk>/g, "").trim(), raw = hanOf(text);
-    const recognized = numVariants(text).map(hanOf).find(han => han === phrase.k) || raw;
-    if (!recognized) {
-      status.textContent = text ? `Распознано «${text}». Ожидалась фраза на китайском.` : "Фраза не распознана. Попробуй произнести её ещё раз.";
-      return;
-    }
-    const lib = await loadPinyin();
-    if (signal.aborted) return;
-    const comparison = pronCompare(phrase.k, recognized, lib, "strict");
-    const words = wordParts(phrase), expected = words.flatMap(word => word.syllables);
-    const contours = raw === recognized ? toneContours(clip, heard, recognized) : [];
-    let offset = 0, matched = 0, assessed = 0, uncertain = 0;
-    const cards = words.map(word => {
-      const n = words.length === 1 ? comparison.syl.length : word.syllables.length;
-      const units = comparison.syl.slice(offset, offset + n);
-      const extra = comparison.extra.some(x => x.at > offset && x.at < offset + n);
-      const exact = !extra && units.every(o => o.h === o.gotH);
-      if (exact) matched++;
-      let wordUncertain = false;
-      const tones = units.flatMap((unit, j) => {
-        if (unit.h !== unit.gotH) return [];
-        const k = offset + j, syl = expected[k];
-        if (!syl?.tone) return [];
-        const contour = contours[unit.gotIndex];
-        if (!contour) { uncertain++; wordUncertain = true; return []; }
-        assessed++;
-        // Two third tones in sequence: the first can rise. A half-third can fall or stay low.
-        const tone = syl.tone === 3 && expected[k + 1]?.tone === 3 ? 2 : syl.tone;
-        const wrong = tone === 1 && (contour === "вверх" || contour === "вниз")
-          || tone === 2 && contour === "вниз" || tone === 4 && contour === "вверх";
-        return [{ syl: syl.syl, tone, contour, wrong }];
-      });
-      offset += n;
-      const wrongTone = tones.some(t => t.wrong);
-      const hint = exact ? wrongTone ? "Проверь тон" : "Слово совпало"
-        : units.some(o => !o.gotH) ? "Слово не распознано полностью" : "Слово распознано иначе";
-      return `<li class="pr-word" data-result="${exact && !wrongTone ? "correct" : "incorrect"}">
-        <b class="han" lang="zh-CN">${esc(units.map(o => o.h).join(""))}</b><span>${esc(word.p)}</span>
-        <small>${hint}</small>${tones.map(t => `<small class="pr-tone">${esc(t.syl)} · ${t.tone}-й тон · контур ${t.contour}</small>`).join("")}
-        ${clip && wordUncertain ? '<small class="pr-tone">Тон неясен</small>' : ""}</li>`;
-    });
-    const extra = comparison.extra.map(x => x.h).join("");
-    result.innerHTML = `<h3 class="pr-answer-title">Что услышал тренажёр</h3><p class="pr-heard">Распознано <b class="han" lang="zh-CN">${esc(text)}</b></p>
-      <p class="pr-pinyin">${matched} из ${words.length} слов совпали${extra ? ` · лишнее: ${esc(extra)}` : ""}</p>
-      <ul class="pr-words" aria-label="Проверка по словам">${cards.join("")}</ul>
-      <p class="pr-instruction">${assessed
-        ? `Тоны оценены приблизительно по высоте голоса.${uncertain ? " Часть слогов оценить не удалось." : ""}`
-        : "Тоны по этой попытке оценить не удалось."}</p>`;
-    result.hidden = false;
-    $("pr-answer").classList.add("pr-has-assessment");
-    status.textContent = "";
-    result.focus({ preventScroll: true });
-    result.scrollIntoView({ block: "nearest" });
-  }
-  async function renderWriting(character, levelIndex){
-    const item = IT[character], card = $("pr-card");
-    $("pr-exercise").innerHTML = `<div class="pr-writing-layout"><div><p class="pr-prompt">${esc(item.m)}</p><p class="pr-pinyin">${esc(item.p)}</p>
-      <p class="pr-instruction">Напиши иероглиф в клетке.<br>Можно пальцем или мышью.</p>${button("pr-strokes", "Показать знак", "link")}</div>
-      <div><div class="pr-writing" id="pr-writing" aria-label="Поле для написания знака"></div>${button("pr-clear", `${icon("redo")} Очистить`, "link")}</div></div>
-      <div class="pr-actions">
-        ${button("pr-skip", "Повторить позже")}${button("pr-written", `Дальше ${icon("next")}`, "primary")}</div>`;
-    const target = $("pr-writing"), show = $("pr-strokes"), next = $("pr-written"), status = $("pr-card-status");
-    show.disabled = next.disabled = $("pr-clear").disabled = true;
-    $("pr-skip").onclick = () => advance(false, false);
-    status.textContent = "Загружаю прописи…";
-    try {
-      await loadStrokes(levelIndex);
-      if (!card.isConnected) return;
-      if (!STROKES[character] || !window.HanziWriter) throw new Error("strokes");
-      const size = Math.floor(target.clientWidth);
-      writer = HanziWriter.create(target, character, writerOptions(size, "memory"));
-      const activeWriter = writer;
-      writingResize = new ResizeObserver(() => {
-        if (writer === activeWriter && target.isConnected) {
-          const width = Math.floor(target.clientWidth);
-          activeWriter.updateDimensions({ width, height: width });
-        }
-      });
-      writingResize.observe(target);
-      let usedHint = false;
-      show.disabled = false;
-      status.textContent = "Пиши в клетке пальцем или мышью.";
-      const quiz = () => writer.quiz({
-        leniency: 1.15,
-        showHintAfterMisses: 2,
-        onMistake: () => { status.textContent = "Проверь черту или её направление."; },
-        onComplete: result => {
-          const ok = !usedHint && result.totalMistakes === 0;
-          status.textContent = ok ? "Знак написан по памяти." : "Готово. Этот знак можно повторить ещё раз.";
-          show.disabled = true;
-          next.disabled = false;
-          next.onclick = () => advance(ok);
-          focus("pr-written");
-        },
-      });
-      quiz();
-      $("pr-clear").disabled = false;
-      $("pr-clear").onclick = () => {
-        writer.cancelQuiz();
-        next.disabled = true;
-        show.disabled = false;
-        status.textContent = "Пиши в клетке пальцем или мышью.";
-        quiz();
-      };
-      show.onclick = () => {
-        usedHint = true;
-        show.disabled = true;
-        writer.cancelQuiz();
-        const active = writer;
-        active.animateCharacter({ onComplete: () => {
-          if (!card.isConnected || writer !== active) return;
-          status.textContent = "Теперь напиши знак сам.";
-          show.disabled = false;
-          quiz();
-        } });
-      };
-    } catch (error) {
-      if (card.isConnected) status.textContent = "Прописи не загрузились. Можно пропустить знак и вернуться позже.";
-    }
-  }
-  function renderSummary(){
-    const { counts, current, hardOnly, personal, quiz } = session;
-    const totals = id => quiz.filter(task => task.id === id).length;
-    const row = (id, title) => totals(id) ? `<li><span>${title}</span><b>${counts[id]} / ${totals(id)}</b></li>` : "";
-    box().innerHTML = `<div class="pr-session pr-enter">
-      ${intro(personal ? "Мои фразы" : `HSK ${current.course.level} · Урок ${current.lesson.number}`, "Тренировка завершена",
-        counts.redo ? `На повторение — ${counts.redo} ${plural(counts.redo, "задание", "задания", "заданий")}.` : "Все задания пройдены.")}
-      <article class="pr-panel pr-summary">
-        <ul>${row("listen", "Выбрал верный перевод")}${row("speak", "Вспомнил фразу")}${row("write", "Написал по памяти")}</ul>
-        <div class="pr-actions">${button("pr-summary-repeat", "Ещё раз")}
-          ${button("pr-summary-done", "Готово", "primary")}</div>
-      </article></div>`;
-    $("pr-summary-done").onclick = render;
-    $("pr-summary-repeat").onclick = async () => {
-      if (personal) { openPersonal(quiz.map(task => task.value)); return; }
-      const loading = render(), id = renderId;
-      await loading;
-      if (id === renderId && $("pr-start")) start(current, hardOnly);
-    };
-    top(); focus("pr-title");
+
+  function speechResult(phrase, response, clip){
+    const heard = (response.text || "").replace(/<unk>/g, "").trim();
+    const expected = hanOf(phrase.z), raw = hanOf(heard);
+    const recognized = numVariants(heard).map(hanOf).find(value => value === expected) || raw;
+    if (recognized !== expected) return { ok: false, heard, message: raw ? "Услышал другую фразу. Попробуй ещё раз." : "Не разобрал фразу. Попробуй ещё раз." };
+    if (!clip) return { ok: true, heard, message: "Фраза совпала. Браузер проверил слова." };
+
+    const tones = syllables(phrase.p);
+    const contours = raw === expected ? toneContours(clip, response, recognized) : [];
+    const conflict = tones.length === contours.length ? tones.findIndex((entry, i) => {
+      const tone = entry.tone === 3 && tones[i + 1]?.tone === 3 ? 2 : entry.tone;
+      const shape = contours[i];
+      return tone === 1 && (shape === "вверх" || shape === "вниз")
+        || tone === 2 && shape === "вниз" || tone === 4 && shape === "вверх";
+    }) : -1;
+    if (conflict >= 0) return { ok: false, heard, message: "Фраза совпала. Проверь тон в «" + tones[conflict].syl.toLowerCase() + "»." };
+    const uncertain = tones.length !== contours.length || contours.some(shape => !shape);
+    return { ok: true, heard, message: uncertain ? "Фраза совпала. Не все тоны удалось оценить." : "Фраза совпала." };
   }
 
   return { hasLink, leave, render, openPersonal, topic: number => lessonTopics[number - 1] };
