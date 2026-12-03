@@ -417,5 +417,7 @@ body[data-s="today"] .bnav svg{width:19px;height:19px}
 }
 #speech .lesson-range-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 12px 0 10px; }
 #speech .lesson-range-fields label { display: grid; gap: 5px; font-size: .85rem; color: var(--muted); }
+#speech #lesson-range-title { margin: 0; font-size: 1.05rem; }
+#speech .lesson-range-status { margin: 0 0 10px; color: var(--muted); font-size: .85rem; }
 #speech #lesson-range-start { width: 100%; }
 #today #pr-example-voice { margin-top: 6px; min-height: 36px; }

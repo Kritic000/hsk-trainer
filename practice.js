@@ -102,6 +102,16 @@ const guidedPractice = (() => {
     return [...rows.values()].sort((a, b) => priority(a) - priority(b));
   }
 
+  async function loadRange(from, to){
+    const lv = META.levels.findIndex(level => level.id === 1);
+    return buildRange(from, to, await loadSpeech(lv) || []);
+  }
+
+  async function rangeInfo(from, to){
+    const queue = await loadRange(from, to);
+    return { count: queue.length, size };
+  }
+
   async function openRange(from, to){
     if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || from > to || to > lessonTopics.length) return;
     stop();
@@ -115,10 +125,8 @@ const guidedPractice = (() => {
     }
     box().innerHTML = '<p class="pr-loading" role="status">Готовлю фразы…</p>';
     try {
-      const lv = META.levels.findIndex(level => level.id === 1);
-      const speech = await loadSpeech(lv);
+      const queue = await loadRange(from, to);
       if (id !== renderId || section !== "today") return;
-      const queue = buildRange(from, to, speech || []);
       if (!queue.length) throw Error("Нет фраз");
       beginRange(from, to, queue);
     } catch {
@@ -134,9 +142,7 @@ const guidedPractice = (() => {
   }
 
   function goToLessons(){
-    const range = session?.range;
-    document.querySelector('#bnav [data-s="speech"]').click();
-    if (range) $("lesson-range")?.querySelector("summary")?.focus();
+    openLessonRangePicker();
   }
 
   function pausedFor(current){
@@ -161,7 +167,7 @@ const guidedPractice = (() => {
       const current = resolve(courses);
       if (!current) {
         box().innerHTML = `<h1>Занятие</h1><p>Тренировка фраз доступна для 15 уроков HSK 1.</p>${button("pr-lessons", "Выбрать урок", "primary")}`;
-        $("pr-lessons").onclick = () => document.querySelector('#bnav [data-s="speech"]').click();
+        $("pr-lessons").onclick = openLessonRangePicker;
         return;
       }
       const paused = pausedFor(current);
@@ -171,12 +177,14 @@ const guidedPractice = (() => {
         <p>Вспомни фразу и скажи её по-китайски.</p>
         ${button("pr-start", paused ? "Продолжить" : "Начать", "primary")}
       </article>
+      <div class="pr-home-actions">${button("pr-range", "Повторить уроки")}</div>
       <p class="pr-message" id="pr-home-status" role="status"></p>`;
       const start = () => {
         if (paused) { session = paused; renderCard(); }
         else startLesson(current, id);
       };
       $("pr-start").onclick = start;
+      $("pr-range").onclick = openLessonRangePicker;
       if (autoStart) start();
     } catch {
       if (id !== renderId || section !== "today") return;
@@ -511,5 +519,5 @@ const guidedPractice = (() => {
     list.innerHTML = chips.join("");
   }
 
-  return { hasLink, leave, render, openPersonal, openRange, rangeSelection, canResumeRange, topic: number => lessonTopics[number - 1] };
+  return { hasLink, leave, render, openPersonal, openRange, rangeSelection, canResumeRange, rangeInfo, rangeTitle, topic: number => lessonTopics[number - 1] };
 })();
