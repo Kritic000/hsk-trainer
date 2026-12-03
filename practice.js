@@ -186,10 +186,15 @@ const guidedPractice = (() => {
         <p class="pr-kicker">${phrase.r ? "Скажи по-китайски" : "Прочитай вслух"}</p>
         <h1 class="pr-prompt" id="pr-question" tabindex="-1"${phrase.r ? "" : ' lang="zh-CN"'}>${esc(phrase.r || phrase.z)}</h1>
         <div class="pr-answer" id="pr-answer" hidden>
-          <p class="pr-answer-han han" lang="zh-CN">${esc(phrase.z)}</p>
-          <p class="pr-pinyin">${esc(phrase.p)}</p>
+          <p class="pr-answer-pinyin" lang="zh-Latn">${esc(phrase.p || phrase.z)}</p>
+          ${phrase.p ? '<p class="pr-answer-hanzi" lang="zh-CN">(' + esc(phrase.z) + ')</p>' : ''}
           <p id="pr-feedback" role="status"></p>
-          <details id="pr-details" hidden><summary>Что услышал тренажёр</summary><p id="pr-heard" class="han" lang="zh-CN"></p></details>
+          <div class="pr-speech-result" id="pr-speech-result" hidden>
+            <h2>Что услышал тренажёр</h2>
+            <p class="pr-heard-line" id="pr-heard"></p>
+            <p class="pr-syllable-score" id="pr-syllable-score" hidden></p>
+            <ul class="pr-syllables" id="pr-syllables" aria-label="Сравнение по слогам" hidden></ul>
+          </div>
         </div>
         <p class="pr-message" id="pr-card-status" role="status"></p>
         <div class="pr-actions">
@@ -206,13 +211,12 @@ const guidedPractice = (() => {
     let grade = false;
     const say = $("pr-say"), skip = $("pr-skip"), next = $("pr-next"), status = $("pr-card-status");
     const fallback = $("pr-fallback");
-    const show = (message, ok, heard = "", again = false) => {
+    const show = (message, ok, result = null, again = false) => {
       grade = ok;
       $("pr-answer").hidden = false;
       $("pr-feedback").textContent = message;
-      $("pr-details").hidden = !heard;
-      $("pr-details").open = false;
-      $("pr-heard").textContent = heard;
+      $("pr-speech-result").hidden = !result;
+      if (result) renderSpeechResult(result);
       skip.hidden = true;
       next.hidden = false;
       say.hidden = !again;
@@ -237,9 +241,9 @@ const guidedPractice = (() => {
       status.textContent = message;
       if (browser && fallback) fallback.hidden = false;
     };
-    const assess = (heard, clip) => {
-      const result = speechResult(phrase, heard, clip);
-      show(result.message, result.ok, result.heard, !result.ok);
+    const assess = async (heard, clip, signal) => {
+      const result = await speechResult(phrase, heard, clip);
+      if (!signal.aborted) show(result.message, result.ok, result, !result.ok);
     };
     say.onclick = async () => {
       if (recording) { recording.stop(true); return; }
@@ -271,7 +275,7 @@ const guidedPractice = (() => {
         if (a.signal.aborted) return;
         status.textContent = "";
         const heard = await asrRecognize(clip.pcm, clip.rate, true);
-        if (!a.signal.aborted) assess(heard, clip);
+        if (!a.signal.aborted) await assess(heard, clip, a.signal);
       } catch {
         if (!a.signal.aborted) { recording = null; recover("Не удалось проверить запись. Можно попробовать ещё раз или открыть ответ.", true); }
       }
@@ -284,10 +288,11 @@ const guidedPractice = (() => {
       try {
         const rec = recognition = recognizer(1);
         let received = false;
-        rec.onresult = e => {
+        rec.onresult = async e => {
           if (a.signal.aborted) return;
           received = true;
-          assess({ text: e.results[0][0].transcript }, null);
+          try { await assess({ text: e.results[0][0].transcript }, null, a.signal); }
+          catch { if (!a.signal.aborted) recover("Не удалось разобрать результат. Попробуй ещё раз.", true); }
         };
         rec.onerror = () => {
           if (a.signal.aborted) return;
@@ -313,7 +318,7 @@ const guidedPractice = (() => {
       skip.classList.replace("pr-link", "pr-primary");
       status.textContent = "В этом режиме микрофон недоступен.";
     }
-    skip.onclick = () => { stop(); show("Эта фраза вернётся в повторение.", false, "", REC_OK || !!fallback); };
+    skip.onclick = () => { stop(); show("Эта фраза вернётся в повторение.", false, null, REC_OK || !!fallback); };
     next.onclick = () => advance(grade);
     window.scrollTo({ top: 0 });
     focus("pr-question");
@@ -356,24 +361,81 @@ const guidedPractice = (() => {
     });
   }
 
-  function speechResult(phrase, response, clip){
+  async function speechResult(phrase, response, clip){
     const heard = (response.text || "").replace(/<unk>/g, "").trim();
     const expected = hanOf(phrase.z), raw = hanOf(heard);
     const recognized = numVariants(heard).map(hanOf).find(value => value === expected) || raw;
-    if (recognized !== expected) return { ok: false, heard, message: raw ? "Услышал другую фразу. Попробуй ещё раз." : "Не разобрал фразу. Попробуй ещё раз." };
-    if (!clip) return { ok: true, heard, message: "Фраза совпала. Браузер проверил слова." };
+    const exact = recognized === expected;
+    const letters = [...expected];
+    const expectedPinyin = syllables(phrase.p);
+    const bySyllable = expectedPinyin.length === letters.length;
+    const lib = exact && bySyllable ? null : await loadPinyin().catch(() => null);
+    const comparison = lib ? pronCompare(expected, recognized, lib, "strict") : null;
+    const heardPinyin = (exact && phrase.p) || comparison?.py.join(" ") || "";
+    const contours = exact && raw === recognized ? toneContours(clip, response, recognized) : [];
+    const marks = comparison?.syl || (exact && bySyllable ? letters.map((h, i) => ({
+      h, gotH: h, got: { y: expectedPinyin[i].syl }, gotIndex: i, st: "ok",
+    })) : []);
 
-    const tones = syllables(phrase.p);
-    const contours = raw === expected ? toneContours(clip, response, recognized) : [];
-    const conflict = tones.length === contours.length ? tones.findIndex((entry, i) => {
-      const tone = entry.tone === 3 && tones[i + 1]?.tone === 3 ? 2 : entry.tone;
-      const shape = contours[i];
-      return tone === 1 && (shape === "вверх" || shape === "вниз")
+    const units = marks.map((unit, i) => {
+      const written = bySyllable ? expectedPinyin[i] : null;
+      const want = written?.syl.toLowerCase() || unit.want?.y || "";
+      const shape = contours[unit.gotIndex];
+      let tone = written?.tone;
+      if (tone === 3 && expectedPinyin[i + 1]?.tone === 3) tone = 2;
+      const toneConflict = tone === 1 && (shape === "вверх" || shape === "вниз")
         || tone === 2 && shape === "вниз" || tone === 4 && shape === "вверх";
-    }) : -1;
-    if (conflict >= 0) return { ok: false, heard, message: "Фраза совпала. Проверь тон в «" + tones[conflict].syl.toLowerCase() + "»." };
-    const uncertain = tones.length !== contours.length || contours.some(shape => !shape);
-    return { ok: true, heard, message: uncertain ? "Фраза совпала. Не все тоны удалось оценить." : "Фраза совпала." };
+      const state = unit.st === "miss" ? "missing" : unit.st === "bad" ? "different"
+        : unit.st === "tone" || toneConflict ? "tone" : "match";
+      return { want, got: exact && want ? want : unit.got?.y || "", han: unit.gotH || unit.h, state, toneConflict };
+    });
+    const extra = comparison?.extra || [];
+    const matched = units.filter(unit => unit.state === "match" || unit.state === "tone").length;
+    const uncertain = !bySyllable || expectedPinyin.some(({tone}, i) => tone && !contours[i]);
+    const problem = units.find(unit => unit.toneConflict);
+    let message = "Фраза совпала.";
+    if (!recognized) message = "Не разобрал фразу. Попробуй ещё раз.";
+    else if (!exact) message = units.length && matched === units.length && !extra.length
+      ? "Слоги похожи, но тренажёр распознал другие слова."
+      : "Фраза не совпала. Посмотри разбор и попробуй снова.";
+    else if (problem) message = "Проверь тон в «" + problem.want + "».";
+    else if (!clip) message = "Слоги совпали. В этом режиме тоны не проверяются.";
+    else if (uncertain) message = "Слоги совпали. Не все тоны удалось оценить.";
+    return { ok: exact && !problem, heard, heardPinyin, units, extra, matched, message };
+  }
+
+  function renderSpeechResult(result){
+    const { heard, heardPinyin, units, extra, matched } = result;
+    $("pr-heard").innerHTML = heardPinyin
+      ? '<strong lang="zh-Latn">' + esc(heardPinyin) + '</strong> <span lang="zh-CN">(' + esc(heard) + ')</span>'
+      : heard ? '<span lang="zh-CN">(' + esc(heard) + ')</span> · Пиньинь недоступен.'
+        : "Распознавание не вернуло фразу.";
+    const score = $("pr-syllable-score"), list = $("pr-syllables");
+    score.hidden = list.hidden = !units.length;
+    const ratio = units.length ? Math.round(100 * matched / (units.length + extra.length)) : 0;
+    score.textContent = "Слоги: " + matched + " из " + units.length + " · " + ratio + "%"
+      + (extra.length ? " · Лишние: " + extra.length : "");
+    const labels = {
+      match: "Совпал", missing: "Не услышал", different: "Другой слог", tone: "Проверь тон", extra: "Лишний слог",
+    };
+    const texts = (state, pinyin, han, detail = "") =>
+      '<li class="pr-syllable" data-state="' + state + '"><strong lang="zh-Latn">' + esc(pinyin)
+      + '</strong><span lang="zh-CN"> (' + esc(han) + ')</span><small>' + labels[state]
+      + (detail ? ' · ' + esc(detail) : '') + '</small></li>';
+    const chips = [];
+    let j = 0;
+    for (let i = 0; i <= units.length; i++) {
+      while (extra[j]?.at === i) {
+        const part = extra[j++];
+        chips.push(texts("extra", part.y, part.h));
+      }
+      const unit = units[i];
+      if (!unit) continue;
+      const detail = unit.state === "different" || unit.state === "tone" && !unit.toneConflict
+        ? "ожидалось " + unit.want : "";
+      chips.push(texts(unit.state, unit.got || unit.want, unit.han, detail));
+    }
+    list.innerHTML = chips.join("");
   }
 
   return { hasLink, leave, render, openPersonal, topic: number => lessonTopics[number - 1] };
