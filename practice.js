@@ -78,6 +78,67 @@ const guidedPractice = (() => {
     return [...due, ...phrases.sort((a, b) => rank(a) - rank(b))].slice(0, size);
   }
 
+  function rangeTitle(from, to){
+    return from === to ? "Урок " + from : "Уроки " + from + "–" + to;
+  }
+
+  function rangeSelection(){
+    const saved = store.get("-practice-range", null);
+    return saved?.range ? { from: saved.range.from, to: saved.range.to } : store.get("-practice-range-selection", null);
+  }
+
+  function canResumeRange(from, to){
+    const saved = store.get("-practice-range", null);
+    return saved?.range?.from === from && saved.range.to === to
+      && (saved.index < saved.quiz.length || saved.range.remaining.length > 0);
+  }
+
+  function buildRange(from, to, speech){
+    const rows = new Map();
+    for (const lesson of speech.slice(from - 1, to).filter(Boolean)) {
+      for (const [k, phrase] of phraseMap(lesson)) if (!rows.has(k)) rows.set(k, phrase);
+    }
+    const priority = row => isHard(row.k) ? 0 : srs[row.k]?.d <= today() ? 1 : !srs[row.k] ? 2 : 3;
+    return [...rows.values()].sort((a, b) => priority(a) - priority(b));
+  }
+
+  async function openRange(from, to){
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || from > to || to > lessonTopics.length) return;
+    stop();
+    const id = ++renderId;
+    store.set("-practice-range-selection", { from, to });
+    if (canResumeRange(from, to)) {
+      session = store.get("-practice-range", null);
+      if (session.index < session.quiz.length) renderCard();
+      else renderSummary();
+      return;
+    }
+    box().innerHTML = '<p class="pr-loading" role="status">Готовлю фразы…</p>';
+    try {
+      const lv = META.levels.findIndex(level => level.id === 1);
+      const speech = await loadSpeech(lv);
+      if (id !== renderId || section !== "today") return;
+      const queue = buildRange(from, to, speech || []);
+      if (!queue.length) throw Error("Нет фраз");
+      beginRange(from, to, queue);
+    } catch {
+      if (id !== renderId || section !== "today") return;
+      box().innerHTML = '<h1>Фразы не загрузились</h1>' + button("pr-retry", "Попробовать ещё раз", "primary");
+      $("pr-retry").onclick = () => openRange(from, to);
+    }
+  }
+
+  function beginRange(from, to, queue){
+    begin({ course: { level: 1 }, lesson: { number: from } }, queue.slice(0, size), false,
+      { from, to, remaining: queue.slice(size) });
+  }
+
+  function goToLessons(){
+    const range = session?.range;
+    document.querySelector('#bnav [data-s="speech"]').click();
+    if (range) $("lesson-range")?.querySelector("summary")?.focus();
+  }
+
   function pausedFor(current){
     const saved = store.get("-practice-resume", null);
     if (!saved || saved.personal || saved.current?.course?.level !== current.course.level
@@ -140,8 +201,8 @@ const guidedPractice = (() => {
     } finally { start.disabled = false; }
   }
 
-  function begin(current, quiz, personal = false){
-    session = { version: 2, current, quiz, index: 0, results: {}, retry: [], total: quiz.length, personal };
+  function begin(current, quiz, personal = false, range = null){
+    session = { version: 2, current, quiz, index: 0, results: {}, retry: [], total: quiz.length, personal, range };
     saveSession();
     renderCard();
   }
@@ -155,7 +216,9 @@ const guidedPractice = (() => {
   }
 
   function saveSession(){
-    if (!session.personal) store.set("-practice-resume", session.index < session.quiz.length ? session : null);
+    const incomplete = session.index < session.quiz.length;
+    if (session.range) store.set("-practice-range", incomplete || session.range.remaining.length ? session : null);
+    else if (!session.personal) store.set("-practice-resume", incomplete ? session : null);
   }
 
   function advance(ok){
@@ -175,11 +238,12 @@ const guidedPractice = (() => {
   }
 
   function renderCard(){
-    const { current, quiz, index, total, personal } = session;
+    const { current, quiz, index, total, personal, range } = session;
     const phrase = quiz[index], active = index < total;
-    const title = personal ? "Мои фразы" : "Урок " + current.lesson.number;
+    const title = range ? rangeTitle(range.from, range.to) : personal ? "Мои фразы" : "Урок " + current.lesson.number;
+    if (!personal) prepareRecordedVoice(phrase.z, current.course.level);
     box().innerHTML = `<div class="pr-session">
-      <div class="pr-session-head">${button("pr-exit", "Выйти")}<span>${esc(title)}</span>
+      <div class="pr-session-head">${button("pr-exit", range ? "К урокам" : "Выйти")}<span>${esc(title)}</span>
         <b>${active ? (index + 1) + " из " + total : "Ещё раз"}</b></div>
       <progress class="pr-progress" value="${Math.min(index, total)}" max="${total}" aria-label="Прогресс занятия"></progress>
       <article class="pr-panel pr-card pr-speak">
@@ -188,6 +252,7 @@ const guidedPractice = (() => {
         <div class="pr-answer" id="pr-answer" hidden>
           <p class="pr-answer-pinyin" lang="zh-Latn">${esc(phrase.p || phrase.z)}</p>
           ${phrase.p ? '<p class="pr-answer-hanzi" lang="zh-CN">(' + esc(phrase.z) + ')</p>' : ''}
+          ${!personal ? button("pr-example-voice", "Послушать пример", "link") : ""}
           <p id="pr-feedback" role="status"></p>
           <div class="pr-speech-result" id="pr-speech-result" hidden>
             <h2>Что услышал тренажёр</h2>
@@ -207,7 +272,11 @@ const guidedPractice = (() => {
           ${button("pr-browser", "Начать распознавание")}</details>` : ""}
       </article>
     </div>`;
-    $("pr-exit").onclick = () => render();
+    $("pr-exit").onclick = range ? goToLessons : () => render();
+    if (!personal) $("pr-example-voice").onclick = () => sayRecorded(phrase.z, current.course.level, ok => {
+      if ($("pr-card-status") !== status) return;
+      status.textContent = ok ? "" : "Запись диктора не загрузилась. Нажми ещё раз.";
+    });
     let grade = false;
     const say = $("pr-say"), skip = $("pr-skip"), next = $("pr-next"), status = $("pr-card-status");
     const fallback = $("pr-fallback");
@@ -229,6 +298,7 @@ const guidedPractice = (() => {
     };
     const prepare = () => {
       stop();
+      cancelSay();
       $("pr-answer").hidden = true;
       next.hidden = true;
       skip.hidden = true;
@@ -325,15 +395,18 @@ const guidedPractice = (() => {
   }
 
   function renderSummary(){
-    const { total, results } = session;
+    const { total, results, range } = session;
     const passed = Object.values(results).filter(Boolean).length;
+    const more = range?.remaining.length;
     box().innerHTML = `<article class="pr-panel pr-session pr-summary">
       <h1 id="pr-title" tabindex="-1">Занятие завершено</h1>
       <p>Фраз вспомнил: ${passed} из ${total}.</p>
       ${passed < total ? "<p>Сложные фразы вернутся в следующих занятиях.</p>" : ""}
-      ${button("pr-summary-done", "Готово", "primary")}
+      ${more ? button("pr-range-more", "Следующие фразы", "primary") : ""}
+      ${button("pr-summary-done", range ? "К урокам" : "Готово", more ? "plain" : "primary")}
     </article>`;
-    $("pr-summary-done").onclick = () => render();
+    $("pr-summary-done").onclick = range ? goToLessons : () => render();
+    if (more) $("pr-range-more").onclick = () => beginRange(range.from, range.to, range.remaining);
     focus("pr-title");
   }
 
@@ -438,5 +511,5 @@ const guidedPractice = (() => {
     list.innerHTML = chips.join("");
   }
 
-  return { hasLink, leave, render, openPersonal, topic: number => lessonTopics[number - 1] };
+  return { hasLink, leave, render, openPersonal, openRange, rangeSelection, canResumeRange, topic: number => lessonTopics[number - 1] };
 })();

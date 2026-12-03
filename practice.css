@@ -405,3 +405,17 @@ body[data-s="today"] .bnav svg{width:19px;height:19px}
 :root:is([data-theme="dark"],[data-theme="gold"],[data-theme="moon"]) #today .pr-syllable[data-state="match"] { --syllable-ink: #ade9bd; --syllable-surface: #203b2e; }
 :root:is([data-theme="dark"],[data-theme="gold"],[data-theme="moon"]) #today .pr-syllable[data-state="tone"] { --syllable-ink: #ffda91; --syllable-surface: #44331e; }
 :root:is([data-theme="dark"],[data-theme="gold"],[data-theme="moon"]) #today .pr-syllable[data-state="missing"] { --syllable-ink: #dfd4e5; --syllable-surface: #383041; }
+
+#speech .lesson-picker { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 7px 10px; margin-bottom: 16px; }
+#speech .lesson-picker label { grid-column: 1 / -1; color: var(--muted); font-size: .85rem; }
+#speech .lesson-picker #pgsel { grid-column: 1; }
+#speech .lesson-picker #lesson-practice { grid-column: 1 / -1; margin: 5px 0 0; }
+#speech #spbrowse { display: none; }
+#speech :is(.lesson-picker, .lesson-range-fields, .lesson-other-level) select {
+  min-height: 44px; min-width: 0; max-width: 100%; padding: 8px; border: 1px solid var(--line); border-radius: 8px;
+  color: var(--ink); background: var(--sheet); font: inherit;
+}
+#speech .lesson-range-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 12px 0 10px; }
+#speech .lesson-range-fields label { display: grid; gap: 5px; font-size: .85rem; color: var(--muted); }
+#speech #lesson-range-start { width: 100%; }
+#today #pr-example-voice { margin-top: 6px; min-height: 36px; }
