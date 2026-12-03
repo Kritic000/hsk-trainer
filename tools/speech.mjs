@@ -166,6 +166,25 @@ function build(level){
 const show = process.argv.includes("--show") ? process.argv.slice(process.argv.indexOf("--show") + 1).map(Number) : null;
 const built = {};
 for (const L of META.levels) { const b = build(L.id); if (b) built[L.id] = b; }
+// Practice selects only material that passed the checks for the same lesson above.
+const practice = JSON.parse(fs.readFileSync(path.join(ROOT, "data", "practice.json"), "utf8"));
+for (const course of practice.courses) for (const lesson of course.lessons) {
+  const where = `Практика · HSK ${course.level} · урок ${lesson.number}`;
+  const source = built[course.level]?.[lesson.number - 1];
+  if (!source) { errors.push(`${where}: урок не найден в данных речи`); continue; }
+  const phrases = new Set([
+    ...source.d.flatMap(d => d.l.map(x => x[1])),
+    ...source.f.flatMap(f => [f.q, ...f.a].filter(Boolean).map(x => x[0])),
+  ]);
+  for (const phrase of [...lesson.listen, ...lesson.speak]) {
+    if (!phrases.has(phrase)) errors.push(`${where}: фразы «${phrase}» нет в этом уроке`);
+  }
+  for (const character of lesson.write) {
+    if (!META.items[character] || (course.level === 1 && !lessonChars[lesson.number]?.has(character))) {
+      errors.push(`${where}: знак «${character}» ещё не пройден`);
+    }
+  }
+}
 // `--vocab`: only the words missing from the lesson vocabulary, most frequent first
 if (process.argv.includes("--vocab")) {
   for (const w of Object.keys(vocabMiss).sort((x, y) => vocabMiss[y].length - vocabMiss[x].length))

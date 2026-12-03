@@ -12,7 +12,7 @@
 // VOICE_VERSION — when voice files change
 // data/hints-*.json and data/tones-*.json (small) belong to the shell: SHELL_VERSION when they change
 // (each together with the same number in DATA_CACHE / SENT_CACHE / SPEECH_CACHE / VOICE_CACHE in index.html).
-const SHELL_VERSION = 41;
+const SHELL_VERSION = 50;
 const DATA_VERSION = 2;
 const SENT_VERSION = 3;
 const SPEECH_VERSION = 3;
@@ -24,15 +24,22 @@ const SPEECH = `propisi-speech-v${SPEECH_VERSION}`;
 const VOICE = `propisi-voice-v${VOICE_VERSION}`;
 // the engine and the model of the strict check (≈75 MB), downloaded by lib/sherpa/asr-worker.js: never deleted here
 const ASR = "propisi-asr-v1";
+// the pictures of the themes (themes/*.webp): only the chosen one is kept — the page itself cleans this cache
+const THEME = "propisi-theme-v1";
+const isThemeArt = path => /\/themes\/[^/]+\.webp$/.test(path);
 const isSentences = path => /\/data\/sentences-[^/]+\.json$/.test(path);
 const isSpeech = path => /\/data\/speech-[^/]+\.json$/.test(path);
 const isVoice = path => /\/data\/voice-[^/]+\.(json|mp3)$/.test(path);
-const isShellData = path => /\/data\/(hints|tones)-[^/]+\.json$/.test(path);
+const isShellData = path => /\/data\/(?:(?:hints|tones)-[^/]+|practice)\.json$/.test(path);
 
 const SHELL_FILES = [
   "./",
   "index.html",
   "manifest.json",
+  "practice.css",
+  "practice.js",
+  "personal.js",
+  "data/practice.json",
   "data/hints-1.json",
   "data/tones-1.json",
   "lib/hanzi-writer.min.js",
@@ -67,7 +74,7 @@ self.addEventListener("install", e => {
 
 self.addEventListener("activate", e => {
   e.waitUntil(caches.keys()
-    .then(keys => Promise.all(keys.filter(k => k.startsWith("propisi-") && ![SHELL, DATA, SENT, SPEECH, VOICE, ASR].includes(k)).map(k => caches.delete(k))))
+    .then(keys => Promise.all(keys.filter(k => k.startsWith("propisi-") && ![SHELL, DATA, SENT, SPEECH, VOICE, ASR, THEME].includes(k)).map(k => caches.delete(k))))
     // sentences used to live in the data cache: drop those old copies
     .then(() => caches.open(DATA)).then(c => c.keys().then(reqs => Promise.all(reqs.filter(r => isSentences(new URL(r.url).pathname)).map(r => c.delete(r)))))
     .then(() => self.clients.claim()));
@@ -105,7 +112,12 @@ self.addEventListener("fetch", e => {
   if (url.origin !== location.origin) return;
   // the recognition test page lives on its own: its own service worker, nothing of it in our caches
   if (url.pathname.includes("/asr-test/")) return;
+  // Local development must not combine fresh HTML with a previous cached UI.
+  if (["127.0.0.1", "localhost"].includes(url.hostname) && /\/(?:practice\.(?:css|js)|sw\.js)$/.test(url.pathname)) {
+    e.respondWith(fetch(req, { cache: "no-store" }).catch(() => cacheFirst(req, SHELL)));
+    return;
+  }
   if (req.mode === "navigate") return e.respondWith(page(req));
   const isData = /\/data\/[^/]+\.json$/.test(url.pathname) && !isShellData(url.pathname);
-  e.respondWith(cacheFirst(req, isVoice(url.pathname) ? VOICE : isSentences(url.pathname) ? SENT : isSpeech(url.pathname) ? SPEECH : isData ? DATA : SHELL));
+  e.respondWith(cacheFirst(req, isThemeArt(url.pathname) ? THEME : isVoice(url.pathname) ? VOICE : isSentences(url.pathname) ? SENT : isSpeech(url.pathname) ? SPEECH : isData ? DATA : SHELL));
 });

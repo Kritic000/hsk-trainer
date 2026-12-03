@@ -1,0 +1,38 @@
+{
+  "courses": [
+    {
+      "id": "standard-course",
+      "edition": "HSK Standard Course",
+      "level": 1,
+      "lessons": [
+        {
+          "number": 1,
+          "title": "Приветствие",
+          "han": "你好",
+          "pinyin": "Nǐ hǎo",
+          "listen": ["你好！", "你们好！"],
+          "speak": ["您好！", "对不起！", "没关系。"],
+          "write": ["你", "好"]
+        },
+        {
+          "number": 2,
+          "title": "Благодарность и прощание",
+          "han": "谢谢你",
+          "pinyin": "Xièxie nǐ",
+          "listen": ["谢谢你！", "再见！"],
+          "speak": ["不客气。", "谢谢您！", "好，再见！"],
+          "write": ["再", "见"]
+        },
+        {
+          "number": 3,
+          "title": "Знакомство",
+          "han": "你叫什么名字",
+          "pinyin": "Nǐ jiào shénme míngzi",
+          "listen": ["你叫什么名字？", "是，我是学生。"],
+          "speak": ["我叫美美。", "你是学生吗？", "我不是学生。"],
+          "write": ["我", "名"]
+        }
+      ]
+    }
+  ]
+}
